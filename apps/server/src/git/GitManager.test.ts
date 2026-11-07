@@ -4758,8 +4758,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
 
       expect(result.pr.status).toBe("created");
       expect(
-        created(providerCalls).some(
-          (call) => call.baseRefName === "master" && call.headSelector === "feature/master-default",
+        providerCalls.some(
+          (call) =>
+            call.operation === "createChangeRequest" &&
+            call.baseRefName === "master" &&
+            call.headSelector === "feature/master-default" &&
+            call.draft === true,
         ),
       ).toBe(true);
     }),

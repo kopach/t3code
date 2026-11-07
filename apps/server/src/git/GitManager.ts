@@ -3029,7 +3029,7 @@ export const make = Effect.gen(function* () {
       emit,
       pushRemoteRef,
       undefined,
-      false,
+      true,
       ({ provider, baseBranch, baseRef, headBranch }) =>
         Effect.gen(function* () {
           const terms = sourceControlDefinitions.get(provider.kind).changeRequest;
