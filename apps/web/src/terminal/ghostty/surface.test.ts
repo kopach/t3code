@@ -290,11 +290,12 @@ describe("GhosttyTerminalSurface visibility", () => {
         modifiers: boolean | Partial<Pick<MouseEvent, "ctrlKey" | "metaKey" | "shiftKey">> = {},
         button = 0,
         clientY = 5,
+        timeStamp = 0,
       ) {
         canvas.dispatchEvent(
           Object.assign(
             Object.defineProperty(new Event(type, { cancelable: true }), "timeStamp", {
-              value: 0,
+              value: timeStamp,
             }),
             {
               clientX,
@@ -1036,17 +1037,23 @@ describe("GhosttyTerminalSurface visibility", () => {
   });
 
   // The harness grid is 20 columns of 8px by 6 rows of 16px inside 4px of padding.
-  const hoverCell = (harness: ReturnType<typeof createHarness>, column: number, row = 0) =>
-    harness.pointer("pointermove", 9 + column * 8, 0, {}, 0, 9 + row * 16);
+  const hoverCell = (
+    harness: ReturnType<typeof createHarness>,
+    column: number,
+    row = 0,
+    modifiers: Partial<Pick<MouseEvent, "ctrlKey" | "metaKey">> = {},
+  ) => harness.pointer("pointermove", 9 + column * 8, 0, modifiers, 0, 9 + row * 16);
 
   it("parses a hovered line's links once across pointer moves and unrelated repaints", async () => {
+    vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const hovers: (string | null)[] = [];
     const harness = createHarness();
     const surface = await harness.create({ onLinkHover: (text) => hovers.push(text) });
     surface.write("see src/main.ts ok\r\nprogress 0");
     harness.flushFrame();
     vi.mocked(extractTerminalLinks).mockClear();
-    for (let column = 4; column <= 14; column += 1) hoverCell(harness, column);
+    for (let column = 4; column <= 14; column += 1)
+      hoverCell(harness, column, 0, { ctrlKey: true });
     expect(harness.canvas.style.cursor).toBe("pointer");
     for (let tick = 1; tick <= 5; tick += 1) {
       surface.write(`\r\x1b[2Kprogress ${tick}`);
@@ -1221,10 +1228,78 @@ describe("GhosttyTerminalSurface visibility", () => {
     ]);
   });
 
+  it("opens a file path only with the terminal modifier and still opens a URL on click", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const onLinkActivate = vi.fn();
+    const surface = await harness.create({ onLinkActivate });
+    surface.write("src/main.ts");
+    harness.flushFrame();
+
+    harness.pointer("pointermove", 5, 0);
+    expect(harness.canvas.style.cursor).toBe("");
+    window.dispatchEvent(
+      Object.assign(new Event("keydown", { cancelable: true }), {
+        key: "Meta",
+        code: "MetaLeft",
+        metaKey: true,
+        ctrlKey: false,
+        repeat: false,
+      }),
+    );
+    expect(harness.canvas.style.cursor).toBe("pointer");
+    window.dispatchEvent(
+      Object.assign(new Event("keyup", { cancelable: true }), {
+        key: "Meta",
+        code: "MetaLeft",
+        metaKey: false,
+        ctrlKey: false,
+        repeat: false,
+      }),
+    );
+    expect(harness.canvas.style.cursor).toBe("");
+
+    let timeStamp = 0;
+    const click = (
+      modifiers: Partial<Pick<MouseEvent, "ctrlKey" | "metaKey">> = {},
+      moveTo: number | null = null,
+    ) => {
+      timeStamp += 1_000;
+      harness.pointer("pointerdown", 5, 1, modifiers, 0, 5, timeStamp);
+      if (moveTo !== null) harness.pointer("pointermove", moveTo, 1, modifiers, 0, 5, timeStamp);
+      harness.pointer("pointerup", moveTo ?? 5, 0, modifiers, 0, 5, timeStamp);
+    };
+
+    click();
+    click({ ctrlKey: true });
+    expect(onLinkActivate).not.toHaveBeenCalled();
+    expect(surface.getSelection()).toBe("");
+
+    click({}, 80);
+    expect(onLinkActivate).not.toHaveBeenCalled();
+    expect(surface.getSelection().length).toBeGreaterThan(1);
+
+    click({ metaKey: true });
+    expect(onLinkActivate).toHaveBeenCalledTimes(1);
+    expect(onLinkActivate).toHaveBeenCalledWith(
+      "src/main.ts",
+      expect.objectContaining({ metaKey: true }),
+    );
+
+    onLinkActivate.mockClear();
+    surface.write("\x1b[2J\x1b[Hhttps://example.com");
+    harness.flushFrame();
+    click();
+    expect(onLinkActivate).toHaveBeenCalledWith("https://example.com", expect.anything());
+    harness.pointer("pointermove", 5, 0);
+    expect(harness.canvas.style.cursor).toBe("pointer");
+  });
+
   it.each([
     ["/build my dir/a.xyz:3", ["/build my dir/a.xyz:3"]],
     ["dir/a.xyz:3", ["/build my dir/a.xyz:3", "dir/a.xyz:3"]],
   ] as const)("clicks the longest existing diagnostic path %s", async (target, candidates) => {
+    vi.stubGlobal("navigator", { platform: "Linux x86_64" });
     const harness = createHarness();
     const opened = Promise.withResolvers<string>();
     const validateLink = vi.fn(async (path: string) => target.endsWith(path));
@@ -1235,8 +1310,8 @@ describe("GhosttyTerminalSurface visibility", () => {
     });
     surface.write("  /build my dir/a.xyz:3: error");
     harness.flushFrame();
-    harness.pointer("pointerdown", 108, 1);
-    harness.pointer("pointerup", 108, 0);
+    harness.pointer("pointerdown", 108, 1, { ctrlKey: true });
+    harness.pointer("pointerup", 108, 0, { ctrlKey: true });
     expect(await opened.promise).toBe(target);
     expect(validateLink.mock.calls.map(([path]) => path)).toEqual(candidates);
   });
@@ -1266,16 +1341,16 @@ describe("GhosttyTerminalSurface visibility", () => {
       harness.flushFrame();
       surface.selectAll();
       expect(surface.getSelection()).toBe("src/main.ts");
-      harness.pointer("pointerdown", 5, 1);
+      harness.pointer("pointerdown", 5, 1, { ctrlKey: true });
       expect(validateLink).toHaveBeenCalledWith("src/main.ts");
-      if (scenario === "dragged") harness.pointer("pointermove", 45, 1);
-      harness.pointer("pointerup", 5, 0);
+      if (scenario === "dragged") harness.pointer("pointermove", 45, 1, { ctrlKey: true });
+      harness.pointer("pointerup", 5, 0, { ctrlKey: true });
       expect(onLinkActivate).not.toHaveBeenCalled();
       if (scenario === "replaced") {
         surface.write("\r\x1b[2Ksrc/other.ts");
         harness.flushFrame();
       }
-      if (scenario === "superseded") harness.pointer("pointerdown", 5, 1);
+      if (scenario === "superseded") harness.pointer("pointerdown", 5, 1, { ctrlKey: true });
       if (scenario === "hidden") {
         surface.setVisible(false);
         surface.setVisible(true);

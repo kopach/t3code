@@ -8,6 +8,8 @@ import { defaultGhosttyHost, type GhosttyHost, resolveGhosttyHost } from "./host
 import {
   collectWrappedTerminalLinkLine,
   extractTerminalLinks,
+  isTerminalLinkActivation,
+  isTerminalUrl,
   type TerminalLinkMatch,
 } from "./links";
 import {
@@ -748,6 +750,7 @@ export class GhosttyTerminalSurface {
     readonly matches: readonly TerminalLinkMatch[];
   } | null = null;
   private hoverPointer: { x: number; y: number } | null = null;
+  private linkModifierHeld = false;
   private linkHoverCandidate: TerminalLinkWithRange | null = null;
   private linkHoverTimer: number | null = null;
   private linkRowStability: Array<{
@@ -1596,12 +1599,14 @@ export class GhosttyTerminalSurface {
 
   // A release elsewhere must not leave a press for a later app shortcut to inherit.
   private readonly onWindowKeyUp = (event: KeyboardEvent) => {
+    this.syncLinkModifier(event);
     if (event.composedPath().includes(this.input)) return;
     this.encodedKeyCodes.delete(event.code);
   };
 
   // A fresh press proves a release was missed; repeats can span a focus round trip.
   private readonly onWindowKeyDown = (event: KeyboardEvent) => {
+    this.syncLinkModifier(event);
     if (!event.repeat) this.encodedKeyCodes.delete(event.code);
     // The key that opens or focuses the terminal never reaches the input.
     if (isTerminalHardwareKey(event, this.composing)) this.setHardwareKeys(true);
@@ -1612,6 +1617,19 @@ export class GhosttyTerminalSurface {
     this.hardwareKeys = hardwareKeys;
     if (hardwareKeys) this.requestRender();
     else this.clearInputMirror();
+  }
+
+  private readonly onWindowBlur = () => {
+    if (!this.linkModifierHeld) return;
+    this.linkModifierHeld = false;
+    if (this.hoverPointer !== null) this.refreshHoveredLink();
+  };
+
+  private syncLinkModifier(event: Pick<MouseEvent, "metaKey" | "ctrlKey">): void {
+    const held = isTerminalLinkActivation(event);
+    if (held === this.linkModifierHeld) return;
+    this.linkModifierHeld = held;
+    if (this.hoverPointer !== null) this.refreshHoveredLink();
   }
 
   private readonly onFocus = () => {
@@ -1857,7 +1875,14 @@ export class GhosttyTerminalSurface {
     if (!isTerminalPrimaryPress(event)) return;
     const clickCount = this.recordSelectionClick(event);
     const link = this.linkAt(event.clientX, event.clientY, true);
-    if (link && !event.shiftKey && clickCount === 1) {
+    // Paths open with Command-click or Ctrl-click. URLs still open on a plain click so the
+    // modifier can force the system browser.
+    if (
+      link &&
+      !event.shiftKey &&
+      clickCount === 1 &&
+      (isTerminalUrl(link.text) || isTerminalLinkActivation(event))
+    ) {
       event.preventDefault();
       event.stopPropagation();
       this.linkActivationPointerId = event.pointerId;
@@ -2071,6 +2096,7 @@ export class GhosttyTerminalSurface {
 
   private updateHoverCursor(event: PointerEvent): void {
     this.hoverPointer = { x: event.clientX, y: event.clientY };
+    this.linkModifierHeld = isTerminalLinkActivation(event);
     this.refreshHoveredLink();
   }
 
@@ -2091,7 +2117,12 @@ export class GhosttyTerminalSurface {
     const pointer = this.hoverPointer;
     const link = pointer ? this.findLinkAt(pointer.x, pointer.y, true) : null;
     this.updateLinkHover(link);
-    this.setHoveredLink(link && this.activatableLink(link));
+    const activatable = link && this.activatableLink(link);
+    this.setHoveredLink(
+      activatable && (isTerminalUrl(activatable.text) || this.linkModifierHeld)
+        ? activatable
+        : null,
+    );
   }
 
   private updateLinkHover(link: TerminalLinkWithRange | null): void {
@@ -2418,6 +2449,7 @@ export class GhosttyTerminalSurface {
     this.scrollbar.addEventListener("keydown", this.onScrollbarKeyDown);
     this.view.addEventListener("pointerup", this.onWindowPointerRelease);
     this.view.addEventListener("pointercancel", this.onWindowPointerRelease);
+    this.view.addEventListener("blur", this.onWindowBlur);
   }
 
   private removeEvents(): void {
@@ -2452,6 +2484,7 @@ export class GhosttyTerminalSurface {
     this.endScrollbarPress();
     this.view.removeEventListener("pointerup", this.onWindowPointerRelease);
     this.view.removeEventListener("pointercancel", this.onWindowPointerRelease);
+    this.view.removeEventListener("blur", this.onWindowBlur);
   }
 
   private scrollViewport(deltaRows: number): void {
