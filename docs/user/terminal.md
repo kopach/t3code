@@ -25,6 +25,10 @@ Pages that aren't `http` or `https`, such as local files, open in the host's def
 
 A `BROWSER` you set is kept, even an empty one. You can set it in your shell profile, in the environment that launches T3 Code, or in a provider instance's environment. If a provider instance removes `BROWSER`, it stays removed. Not available on Windows or macOS, or when the T3 Code data folder path has spaces or quotes. There, commands open pages as before.
 
+## Size
+
+Maximizing the bottom terminal fills the thread column above the composer; the sidebar and right panel stay in place. Use the maximize button on the terminal, or `mod+shift+j` while the terminal is focused. Dragging the top edge restores a manual height.
+
 ## Scrollback and navigation
 
 Each terminal retains up to **5,000 lines** and **8 MiB** of scrollback on the server.

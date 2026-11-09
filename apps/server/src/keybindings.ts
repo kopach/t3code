@@ -162,6 +162,12 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
     add: defaultKeybinding("usage.period.quarter", "mod+alt+4"),
     replaceWith: defaultKeybinding("usage.period.quarter", "mod+shift+4"),
   },
+  // Saved stock preview toggles would otherwise keep mod+shift+j from maximizing a focused terminal.
+  {
+    id: "preview.toggle:exclude-terminal-focus",
+    match: { key: "mod+shift+j", command: "preview.toggle" },
+    replaceWith: defaultKeybinding("preview.toggle", "mod+shift+j"),
+  },
 ];
 
 function keybindingShortcutContext(rule: KeybindingRule): string | null {

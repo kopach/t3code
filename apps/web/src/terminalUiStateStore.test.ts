@@ -80,6 +80,28 @@ describe("terminalUiStateStore actions", () => {
     ).toEqual(["term-2", "term-1"]);
   });
 
+  it("maximizes vertically without forgetting the previous height", () => {
+    const store = useTerminalUiStateStore.getState();
+    store.setTerminalOpen(THREAD_REF, true);
+    store.setTerminalHeight(THREAD_REF, 280);
+    store.setTerminalMaximized(THREAD_REF, true);
+
+    const maximized = selectThreadTerminalUiState(
+      useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+      THREAD_REF,
+    );
+    expect(maximized.terminalMaximized).toBe(true);
+    expect(maximized.terminalHeight).toBe(280);
+
+    store.setTerminalHeight(THREAD_REF, 280);
+    const restored = selectThreadTerminalUiState(
+      useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+      THREAD_REF,
+    );
+    expect(restored.terminalMaximized).toBe(false);
+    expect(restored.terminalHeight).toBe(280);
+  });
+
   it("drops terminals the server stops reporting but keeps ones it has not reported yet", () => {
     const store = useTerminalUiStateStore.getState();
     store.setTerminalOpen(THREAD_REF, true);
