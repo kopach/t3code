@@ -14,6 +14,10 @@ Example for Git Bash on Windows (PowerShell, then fully quit and reopen T3 Code)
 
 > Note: Use `bin\bash.exe`, not `git-bash.exe`. Remove with `$null` to restore the default.
 
+## Size
+
+Maximizing the bottom terminal fills the thread column above the composer; the sidebar and right panel stay in place. Use the maximize button on the terminal, or `mod+shift+j` while the terminal is focused. Dragging the top edge restores a manual height.
+
 ## Scrollback and navigation
 
 Each terminal retains up to **5,000 lines** and **8 MiB** of scrollback on the server.
