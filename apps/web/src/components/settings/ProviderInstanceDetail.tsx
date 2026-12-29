@@ -62,7 +62,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { PROVIDER_PRESENTATION } from "../usage/usageProviders";
+import { instanceReadsUsage } from "../usage/usageProviders";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import {
   type CustomModelSave,
@@ -292,9 +292,7 @@ export function ProviderInstanceDetail({
     readInstanceCustomModels(instance),
     (next) => onUpdate(withCustomModels(instance, next)),
   );
-  const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
-    (presentation) => presentation.driverKind === instance.driver,
-  );
+  const readsUsage = instanceReadsUsage(instance);
   const signInKey = driverOption?.signInKey && signInKeyText(driverOption.signInKey, m);
   const keyVariable =
     signInKey && readProviderEnvironmentVariable(instance.environment, signInKey.name);

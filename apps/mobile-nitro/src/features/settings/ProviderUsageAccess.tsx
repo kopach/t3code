@@ -1,4 +1,4 @@
-import { usageAccessReadsSentence } from "@t3tools/client-runtime/state/usage-access";
+import { instanceUsageAccessReadsSentence } from "@t3tools/client-runtime/state/usage-access";
 import {
   type ProviderInstanceConfig,
   withProviderUsageAccess,
@@ -17,7 +17,7 @@ export function ProviderUsageAccess(props: {
 }) {
   const m = useMessages();
   const { instance } = props;
-  const reads = usageAccessReadsSentence(instance.driver, m);
+  const reads = instanceUsageAccessReadsSentence(instance, m);
   if (reads === null) return null;
   return (
     <GroupedSection footer={reads}>

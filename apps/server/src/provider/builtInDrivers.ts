@@ -16,6 +16,7 @@ import type {
   ProviderUsageReaderEnv,
 } from "@t3tools/provider-core/server/driver";
 import { KiroDriver, type KiroDriverEnv } from "@t3tools/provider-kiro/server";
+import { kiloUsageReader } from "../usage/kiloUsage.ts";
 
 export type BuiltInDriversEnv =
   | AcpRegistryDriverEnv
@@ -52,7 +53,11 @@ export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof CursorDriver>
   | ProviderUsageReaderEnv<typeof PiDriver>
   | ProviderUsageReaderEnv<typeof CopilotDriver>
-  | ProviderUsageReaderEnv<typeof MuseDriver>;
+  | ProviderUsageReaderEnv<typeof MuseDriver>
+  | ProviderUsageReaderEnv<typeof AcpRegistryUsageDriver>;
+
+// Usage is read per registry agent; only Kilo's history has a reader today.
+const AcpRegistryUsageDriver = { ...AcpRegistryDriver, usage: kiloUsageReader };
 
 /** Order matters: aggregation keeps the first duplicate record. */
 export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
@@ -66,4 +71,5 @@ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   MuseDriver,
   AntigravityDriver,
   CursorDriver,
+  AcpRegistryUsageDriver,
 ];

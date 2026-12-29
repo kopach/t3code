@@ -1,9 +1,11 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Uses nanosecond stat timestamps (mtimeNs/ctimeNs) for reliable snapshot caching.
 import * as NodeFSP from "node:fs/promises";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
   totalTokens,
   type ProviderUsageReader,
+  type ProviderUsageScanInput,
   type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -165,7 +167,43 @@ const OPENCODE_CACHE_FILE_NAME = "usage-opencode-cache-v1.json";
 const OPENCODE_CACHE_VERSION = 5 as const;
 // Version 4 counted OpenCode 1 fork copies. Its snapshots stay usable unless one repeats a reply.
 const OPENCODE_CACHE_VERSION_BEFORE_FORK_COPIES = 4 as const;
-const OPENCODE_DB_NAME_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db$/;
+
+/** An OpenCode-format usage store: OpenCode itself, or a fork such as Kilo that keeps its schema. */
+export interface OpenCodeUsageFamily {
+  readonly provider: UsageProviderKind;
+  /** Database files are `<name>.db` or `<name>-<channel>.db`; the data folder is `<XDG data>/<name>`. */
+  readonly name: string;
+  readonly label: string;
+  readonly dataDirEnv?: string;
+}
+
+const OPENCODE_USAGE_FAMILY: OpenCodeUsageFamily = {
+  provider: "opencode",
+  name: "opencode",
+  label: "OpenCode",
+  dataDirEnv: "OPENCODE_DATA_DIR",
+};
+
+const isFamilyDatabase = (family: OpenCodeUsageFamily, name: string) =>
+  name.startsWith(family.name) && /^(?:-[a-zA-Z0-9_-]+)?\.db$/.test(name.slice(family.name.length));
+
+const primaryFirst = (family: OpenCodeUsageFamily) => {
+  const primary = `${family.name}.db`;
+  return (a: string, b: string) => (a === primary ? -1 : b === primary ? 1 : a.localeCompare(b));
+};
+
+// Records are cached and parsed as OpenCode's; a fork's reader relabels them on the way out.
+const relabelRecord = (family: OpenCodeUsageFamily, record: UsageRecord): UsageRecord =>
+  family.provider === "opencode"
+    ? record
+    : {
+        ...record,
+        provider: family.provider,
+        dedupeKey:
+          record.dedupeKey === null
+            ? null
+            : `${family.provider}:${record.dedupeKey.slice("opencode:".length)}`,
+      };
 const PERSIST_DEBOUNCE_MS = 2_000;
 
 const decodeCacheFile = Schema.decodeUnknownEffect(
@@ -468,8 +506,9 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
   root: string,
   sinceMs: number,
   retentionCutoffMs = sinceMs,
-  options?: { readonly stateDir?: string },
+  options?: { readonly stateDir?: string; readonly family?: OpenCodeUsageFamily },
 ): Effect.fn.Return<OpenCodeUsageReadResult, never, FileSystem.FileSystem | Path.Path> {
+  const family = options?.family ?? OPENCODE_USAGE_FAMILY;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   if (options?.stateDir !== undefined) {
@@ -494,7 +533,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
   const databases = yield* fileSystem.readDirectory(root).pipe(
     Effect.flatMap((names) =>
       Effect.filter(
-        names.filter((name) => OPENCODE_DB_NAME_PATTERN.test(name)),
+        names.filter((name) => isFamilyDatabase(family, name)),
         (name) =>
           fileSystem.lstat(path.join(root, name)).pipe(
             Effect.map((info) => info.type === "File"),
@@ -505,11 +544,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
           ),
       ),
     ),
-    Effect.map((names) =>
-      names.sort((a, b) =>
-        a === "opencode.db" ? -1 : b === "opencode.db" ? 1 : a.localeCompare(b),
-      ),
-    ),
+    Effect.map((names) => names.sort(primaryFirst(family))),
     Effect.catchTags({
       PlatformError: (cause) => {
         if (!isNotFound(cause)) error = true;
@@ -879,7 +914,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
     for (const dbPath of dbSnapshotCache.keys()) {
       if (!dbPath.startsWith(prefix)) continue;
       const name = dbPath.slice(prefix.length);
-      if (name.includes(path.sep) || !OPENCODE_DB_NAME_PATTERN.test(name)) continue;
+      if (name.includes(path.sep) || !isFamilyDatabase(family, name)) continue;
       if (!liveDbPaths.has(dbPath)) {
         dbSnapshotCache.delete(dbPath);
         snapshotChanged = true;
@@ -921,21 +956,25 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
 
 const resolveOpenCodeDataDirs = Effect.fn("resolveOpenCodeDataDirs")(function* (
   environment: NodeJS.ProcessEnv,
+  family: OpenCodeUsageFamily,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const homeDirectory = yield* HostProcess.HomeDirectory;
-  const roots = environment["OPENCODE_DATA_DIR"]
-    ?.split(",")
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const roots =
+    family.dataDirEnv === undefined
+      ? undefined
+      : environment[family.dataDirEnv]
+          ?.split(",")
+          .map((value) => value.trim())
+          .filter(Boolean);
   const dataHome = environment["XDG_DATA_HOME"]?.trim();
   const defaults = [
     path.join(
       dataHome && path.isAbsolute(dataHome)
         ? dataHome
         : path.join(homeDirectory, ".local", "share"),
-      "opencode",
+      family.name,
     ),
   ];
   const canonical = new Set<string>();
@@ -948,134 +987,137 @@ const resolveOpenCodeDataDirs = Effect.fn("resolveOpenCodeDataDirs")(function* (
 
 export type OpenCodeUsageReaderEnv = FileSystem.FileSystem | Path.Path;
 
-export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCodeUsageReaderEnv> = {
-  kind: "scan",
-  provider: "opencode",
-  awaitPersisted: awaitOpenCodeUsageCachePersisted,
-  scan: Effect.fn("openCodeUsageReader.scan")(function* ({
+export const scanOpenCodeFamilyUsage = Effect.fn("scanOpenCodeFamilyUsage")(function* <Config>(
+  family: OpenCodeUsageFamily,
+  {
     instances,
     windowStartMs,
     retentionCutoffMs,
     fromMemory,
     maxStaleMs,
     stateDir,
-  }) {
-    if (stateDir !== undefined) yield* loadDiskCacheForStateDir(stateDir);
-    const path = yield* Path.Path;
-    const roots = new Set<string>();
-    for (const instance of instances) {
-      for (const root of yield* resolveOpenCodeDataDirs(instance.environment)) roots.add(root);
+  }: ProviderUsageScanInput<Config>,
+) {
+  const unreadable = `Some ${family.label} history could not be read.`;
+  if (stateDir !== undefined) yield* loadDiskCacheForStateDir(stateDir);
+  const path = yield* Path.Path;
+  const roots = new Set<string>();
+  for (const instance of instances) {
+    for (const root of yield* resolveOpenCodeDataDirs(instance.environment, family)) {
+      roots.add(root);
     }
-    const filterFiles = (
-      files: readonly { readonly path: string; readonly records: readonly UsageRecord[] }[],
-    ) =>
-      files.map((file) => ({
-        path: file.path,
-        records: file.records.filter((record) => record.timestampMs >= windowStartMs),
-      }));
-    const nowMs = yield* Clock.currentTimeMillis;
-    return yield* Effect.forEach(
-      roots,
-      (dir) =>
-        Effect.gen(function* () {
-          const cachedRoot = rootScanCache.get(dir);
-          if (
-            maxStaleMs !== undefined &&
-            maxStaleMs > 0 &&
-            cachedRoot !== undefined &&
-            cachedRoot.coveredSinceMs <= windowStartMs &&
-            nowMs - cachedRoot.scannedAtMs <= maxStaleMs
-          ) {
+  }
+  const filterFiles = (
+    files: readonly { readonly path: string; readonly records: readonly UsageRecord[] }[],
+  ) =>
+    files.map((file) => ({
+      path: file.path,
+      records: file.records
+        .filter((record) => record.timestampMs >= windowStartMs)
+        .map((record) => relabelRecord(family, record)),
+    }));
+  const nowMs = yield* Clock.currentTimeMillis;
+  return yield* Effect.forEach(
+    roots,
+    (dir) =>
+      Effect.gen(function* () {
+        const cachedRoot = rootScanCache.get(dir);
+        if (
+          maxStaleMs !== undefined &&
+          maxStaleMs > 0 &&
+          cachedRoot !== undefined &&
+          cachedRoot.coveredSinceMs <= windowStartMs &&
+          nowMs - cachedRoot.scannedAtMs <= maxStaleMs
+        ) {
+          return {
+            dir,
+            files: cachedRoot.missing && !cachedRoot.error ? null : filterFiles(cachedRoot.files),
+            status: cachedRoot.error ? ("partial" as const) : ("ok" as const),
+            ...(cachedRoot.error ? { message: unreadable } : {}),
+          };
+        }
+        if (fromMemory === true) {
+          if (cachedRoot !== undefined && cachedRoot.coveredSinceMs <= windowStartMs) {
+            const filtered =
+              cachedRoot.missing && !cachedRoot.error ? null : filterFiles(cachedRoot.files);
             return {
               dir,
-              files: cachedRoot.missing && !cachedRoot.error ? null : filterFiles(cachedRoot.files),
+              files: filtered,
               status: cachedRoot.error ? ("partial" as const) : ("ok" as const),
-              ...(cachedRoot.error ? { message: "Some OpenCode history could not be read." } : {}),
+              ...(cachedRoot.error ? { message: unreadable } : {}),
+              refreshing: true as const,
             };
           }
-          if (fromMemory === true) {
-            if (cachedRoot !== undefined && cachedRoot.coveredSinceMs <= windowStartMs) {
-              const filtered =
-                cachedRoot.missing && !cachedRoot.error ? null : filterFiles(cachedRoot.files);
-              return {
-                dir,
-                files: filtered,
-                status: cachedRoot.error ? ("partial" as const) : ("ok" as const),
-                ...(cachedRoot.error
-                  ? { message: "Some OpenCode history could not be read." }
-                  : {}),
-                refreshing: true as const,
-              };
+          const prefix = `${dir}${path.sep}`;
+          const diskFiles: Array<{
+            path: string;
+            name: string;
+            missingTables: boolean;
+            records: readonly UsageRecord[];
+          }> = [];
+          let allCoverWindow = true;
+          for (const [dbPath, snapshot] of dbSnapshotCache) {
+            if (!dbPath.startsWith(prefix)) continue;
+            const name = dbPath.slice(prefix.length);
+            if (name.includes(path.sep) || !isFamilyDatabase(family, name)) continue;
+            if (snapshot.coveredSinceMs > windowStartMs) {
+              allCoverWindow = false;
+              break;
             }
-            const prefix = `${dir}${path.sep}`;
-            const diskFiles: Array<{
-              path: string;
-              name: string;
-              missingTables: boolean;
-              records: readonly UsageRecord[];
-            }> = [];
-            let allCoverWindow = true;
-            for (const [dbPath, snapshot] of dbSnapshotCache) {
-              if (!dbPath.startsWith(prefix)) continue;
-              const name = dbPath.slice(prefix.length);
-              if (name.includes(path.sep) || !OPENCODE_DB_NAME_PATTERN.test(name)) continue;
-              if (snapshot.coveredSinceMs > windowStartMs) {
-                allCoverWindow = false;
-                break;
-              }
-              diskFiles.push({
-                path: dbPath,
-                name,
-                missingTables: snapshot.missingTables,
-                records: snapshot.records.filter((record) => record.timestampMs >= windowStartMs),
-              });
-            }
-            if (allCoverWindow && diskFiles.length > 0) {
-              diskFiles.sort((a, b) =>
-                a.name === "opencode.db"
-                  ? -1
-                  : b.name === "opencode.db"
-                    ? 1
-                    : a.name.localeCompare(b.name),
-              );
-              const seen = new Set<string>();
-              const dedupedFiles = diskFiles.map(({ path: filePath, records }) => ({
-                path: filePath,
-                records: records.filter((record) => {
+            diskFiles.push({
+              path: dbPath,
+              name,
+              missingTables: snapshot.missingTables,
+              records: snapshot.records.filter((record) => record.timestampMs >= windowStartMs),
+            });
+          }
+          if (allCoverWindow && diskFiles.length > 0) {
+            const byName = primaryFirst(family);
+            diskFiles.sort((a, b) => byName(a.name, b.name));
+            const seen = new Set<string>();
+            const dedupedFiles = diskFiles.map(({ path: filePath, records }) => ({
+              path: filePath,
+              records: records
+                .filter((record) => {
                   if (record.dedupeKey === null) return true;
                   if (seen.has(record.dedupeKey)) return false;
                   seen.add(record.dedupeKey);
                   return true;
-                }),
-              }));
-              const hasMissingTables = diskFiles.some((file) => file.missingTables);
-              if (dedupedFiles.some((file) => file.records.length > 0)) {
-                return {
-                  dir,
-                  files: dedupedFiles,
-                  status: hasMissingTables ? ("partial" as const) : ("ok" as const),
-                  ...(hasMissingTables
-                    ? { message: "Some OpenCode history could not be read." }
-                    : {}),
-                  refreshing: true as const,
-                };
-              }
+                })
+                .map((record) => relabelRecord(family, record)),
+            }));
+            const hasMissingTables = diskFiles.some((file) => file.missingTables);
+            if (dedupedFiles.some((file) => file.records.length > 0)) {
+              return {
+                dir,
+                files: dedupedFiles,
+                status: hasMissingTables ? ("partial" as const) : ("ok" as const),
+                ...(hasMissingTables ? { message: unreadable } : {}),
+                refreshing: true as const,
+              };
             }
           }
-          const result = yield* readOpenCodeUsage(
-            dir,
-            windowStartMs,
-            retentionCutoffMs,
-            stateDir === undefined ? undefined : { stateDir },
-          );
-          return {
-            dir,
-            files: result.missing && !result.error ? null : result.files,
-            status: result.error ? ("partial" as const) : ("ok" as const),
-            ...(result.error ? { message: "Some OpenCode history could not be read." } : {}),
-          };
-        }),
-      { concurrency: "unbounded" },
-    );
-  }),
+        }
+        const result = yield* readOpenCodeUsage(
+          dir,
+          windowStartMs,
+          retentionCutoffMs,
+          stateDir === undefined ? { family } : { stateDir, family },
+        );
+        return {
+          dir,
+          files: result.missing && !result.error ? null : filterFiles(result.files),
+          status: result.error ? ("partial" as const) : ("ok" as const),
+          ...(result.error ? { message: unreadable } : {}),
+        };
+      }),
+    { concurrency: "unbounded" },
+  );
+});
+
+export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCodeUsageReaderEnv> = {
+  kind: "scan",
+  provider: "opencode",
+  awaitPersisted: awaitOpenCodeUsageCachePersisted,
+  scan: (input) => scanOpenCodeFamilyUsage(OPENCODE_USAGE_FAMILY, input),
 };

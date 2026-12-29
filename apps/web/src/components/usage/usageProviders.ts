@@ -1,5 +1,8 @@
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
+  type ProviderInstanceConfig,
+  ProviderDriverKind,
+} from "@t3tools/contracts/providerInstance";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
 
 import type { UsageMetric } from "./usageShortcuts";
@@ -8,9 +11,11 @@ type UsageProviderPresentation = {
   readonly label: string;
   readonly color: string;
   readonly driverKind: ProviderDriverKind;
+  /** Set for an agent on the shared ACP registry driver; its other agents have no usage. */
+  readonly acpRegistryAgentId?: string;
 };
 
-export const PROVIDER_PRESENTATION = {
+export const PROVIDER_PRESENTATION: Record<UsageProviderKind, UsageProviderPresentation> = {
   codex: {
     label: "Codex",
     color: "var(--contrast-foreground)",
@@ -56,9 +61,25 @@ export const PROVIDER_PRESENTATION = {
     color: "#0866ff",
     driverKind: ProviderDriverKind.make("muse"),
   },
-} satisfies Record<UsageProviderKind, UsageProviderPresentation>;
+  kilo: {
+    label: "Kilo",
+    color: "#e5b84b",
+    driverKind: ProviderDriverKind.make("acpRegistry"),
+    acpRegistryAgentId: "kilo",
+  },
+};
 
 export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];
+
+/** Whether T3 Code can read usage for this instance; keep in step with the server's usage readers. */
+export function instanceReadsUsage(instance: Pick<ProviderInstanceConfig, "driver" | "config">) {
+  return Object.values(PROVIDER_PRESENTATION).some((presentation) => {
+    if (presentation.driverKind !== instance.driver) return false;
+    if (presentation.acpRegistryAgentId === undefined) return true;
+    const config = (instance.config ?? {}) as { source?: unknown; agentId?: unknown };
+    return config.source !== "local" && config.agentId === presentation.acpRegistryAgentId;
+  });
+}
 
 export function providersWithUsage(
   totals: readonly {

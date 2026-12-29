@@ -107,6 +107,8 @@ export function usageAccessReadsLabel(driver: string, resolve: M = mSource): str
       return resolve(msg("Session history and sign-in"));
     case "opencode":
       return resolve(msg("Usage database and Go key"));
+    case "acpRegistry":
+      return resolve(msg("Usage database"));
     case "cursor":
       return resolve(msg("Account usage from Grok Build"));
     default:
@@ -130,9 +132,23 @@ export function usageAccessReadsSentence(driver: string, resolve: M = mSource): 
     case "muse":
     case "githubCopilot":
       return resolve(msg("Counts its session history on your Usage page."));
+    case "acpRegistry":
+      return resolve(msg("Counts its usage history on your Usage page."));
     default:
       return null;
   }
+}
+
+/** The settings note for one agent instance. Kilo is the only registry agent with usage to read. */
+export function instanceUsageAccessReadsSentence(
+  instance: { readonly driver: string; readonly config?: unknown },
+  resolve: M = mSource,
+): string | null {
+  if (instance.driver === "acpRegistry") {
+    const config = (instance.config ?? {}) as { source?: unknown; agentId?: unknown };
+    if (config.source === "local" || config.agentId !== "kilo") return null;
+  }
+  return usageAccessReadsSentence(instance.driver, resolve);
 }
 
 /** One agent, on one environment, that waits for an answer. */
